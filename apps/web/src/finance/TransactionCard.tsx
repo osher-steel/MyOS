@@ -2,10 +2,12 @@
 
 import {
   formatMonthYear,
+  isReimbursementInflow,
   LabelSource,
   labelSourceOf,
   PlaidTransactionStatus,
   type Budget,
+  type LedgerSettlement,
   type LineEntry,
   type LineEntryView,
   type MonthYear,
@@ -14,6 +16,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, type ReactNode } from "react";
 import { day, money } from "@/lib/format";
+import type { LineEntryEdit } from "@/lib/transactionsClient";
 import { LabelPicker } from "./LabelPicker";
 import { TagEditor } from "./TagEditor";
 import type { TagVocabulary } from "./useTags";
@@ -60,6 +63,9 @@ export default function TransactionCard({
   onTags,
   onBook,
   onBusiness,
+  onEdit,
+  context,
+  settlement,
 }: {
   entry: CardEntry;
   budget: Budget | null;
@@ -69,6 +75,9 @@ export default function TransactionCard({
   onTags: (entry: LineEntryView, tags: string[]) => void;
   onBook: (entry: LineEntryView, bookedMonth: MonthYear | null) => void;
   onBusiness: (entry: LineEntryView, business: boolean) => void;
+  onEdit: (entry: LineEntryView, patch: LineEntryEdit) => void;
+  context: LineEntryView[];
+  settlement: LedgerSettlement;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -78,6 +87,19 @@ export default function TransactionCard({
 
   const inflow = entry.amount < 0;
   const source = labelSourceOf(entry);
+  const counted = settlement.countedSpend(entry);
+  const countsIncome = settlement.countsAsIncome(entry);
+  const matchedExpenseId = settlement.reimburses.get(entry.id);
+  const matchedExpense = matchedExpenseId ? context.find((row) => row.id === matchedExpenseId) : undefined;
+  const paidById = settlement.reimbursedBy.get(entry.id);
+  const paidBy = paidById ? context.find((row) => row.id === paidById) : undefined;
+  const linkChoices = context
+    .filter((row) => row.amount > 0 && row.id !== entry.id && row.plaidStatus !== PlaidTransactionStatus.REMOVED)
+    .map((row) => ({ row, gap: Math.abs(row.amount - Math.abs(entry.amount)) }))
+    .sort((a, b) => a.gap - b.gap || b.row.date.localeCompare(a.row.date))
+    .slice(0, 40)
+    .map((choice) => choice.row);
+  if (matchedExpense && !linkChoices.some((row) => row.id === matchedExpense.id)) linkChoices.unshift(matchedExpense);
   const place = [entry.city, entry.region].filter(Boolean).join(", ");
   const charge = entry.originalDescription ?? entry.name;
 
@@ -116,6 +138,81 @@ export default function TransactionCard({
           </span>
           <span className="entry-meta">{inflow ? "money in" : "money out"} · {entry.currency}</span>
         </div>
+        {settlement.reimbursedBy.has(entry.id) || (inflow && !countsIncome) || settlement.transfers.has(entry.id) || settlement.stripePayouts.has(entry.id) ? (
+          <p className="entry-meta -mt-4">
+            {settlement.reimbursedBy.has(entry.id)
+              ? `Reimbursed${paidBy ? ` by ${paidBy.merchantName ?? paidBy.name}` : ""}. Original amount stays; spending counts ${money(counted, { currency: entry.currency, cents: true })}.`
+              : null}
+            {inflow && isReimbursementInflow(entry)
+              ? matchedExpense
+                ? ` Reimburses ${matchedExpense.merchantName ?? matchedExpense.name} on ${day(matchedExpense.date)}. Not counted as income.`
+                : " Reimbursement, not counted as income. No expense matched yet."
+              : null}
+            {settlement.transfers.has(entry.id) ? " Transfer between your accounts. Left out of income and spending." : null}
+            {settlement.stripePayouts.has(entry.id) ? " Stripe payout. Left out of income and spending." : null}
+          </p>
+        ) : null}
+
+        <Group label="Counting">
+          {inflow ? (
+            <Row label="Reimburses">
+              <select
+                aria-label={`Expense ${entry.merchantName ?? entry.name} reimburses`}
+                value={entry.reimbursesId ? entry.reimbursesId : entry.skipReimbursementMatch ? "none" : "auto"}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "auto") onEdit(entry, { reimbursesId: null, skipReimbursementMatch: false });
+                  else if (value === "none") onEdit(entry, { reimbursesId: null, skipReimbursementMatch: true });
+                  else onEdit(entry, { reimbursesId: value, skipReimbursementMatch: false });
+                }}
+                className="entry-meta max-w-full bg-transparent border-b border-rule outline-none"
+              >
+                <option value="auto">Automatic, when this is a reimbursement</option>
+                <option value="none">Do not match an expense</option>
+                {linkChoices.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.merchantName ?? row.name} · {day(row.date)} · {money(row.amount, { currency: row.currency, cents: true })}
+                  </option>
+                ))}
+              </select>
+              <span className="entry-meta block">
+                Label it Reimbursement, or tag it reimbursement. Picking an expense here does the same and overrides the match.
+              </span>
+            </Row>
+          ) : null}
+          <Row label="Transfer">
+            <select
+              aria-label={`Transfer override for ${entry.merchantName ?? entry.name}`}
+              value={entry.ownTransfer === true ? "yes" : entry.ownTransfer === false ? "no" : "auto"}
+              onChange={(event) => {
+                const value = event.target.value;
+                onEdit(entry, { ownTransfer: value === "auto" ? null : value === "yes" });
+              }}
+              className="entry-meta bg-transparent border-b border-rule outline-none"
+            >
+              <option value="auto">Detect</option>
+              <option value="yes">My own accounts, leave it out</option>
+              <option value="no">Count it</option>
+            </select>
+            <span className="entry-meta block">Or tag it transfer / not_transfer. A transfer category is left out even without the other leg.</span>
+          </Row>
+          <Row label="Stripe">
+            <select
+              aria-label={`Stripe payout override for ${entry.merchantName ?? entry.name}`}
+              value={entry.stripePayout === true ? "yes" : entry.stripePayout === false ? "no" : "auto"}
+              onChange={(event) => {
+                const value = event.target.value;
+                onEdit(entry, { stripePayout: value === "auto" ? null : value === "yes" });
+              }}
+              className="entry-meta bg-transparent border-b border-rule outline-none"
+            >
+              <option value="auto">Detect</option>
+              <option value="yes">DIBS Stripe payout, leave it out</option>
+              <option value="no">Count it</option>
+            </select>
+            <span className="entry-meta block">Or tag it stripe_payout / count_stripe. Card charges that start with “STRIPE *” still count.</span>
+          </Row>
+        </Group>
 
         <Group label="Labelling">
           <Row label="Label">

@@ -1,9 +1,10 @@
 "use client";
 
-import type { Budget, LineEntryGroups, LineEntryTotals, LineEntryView, MonthYear } from "@myos/shared";
+import { ledgerMarks, settleLedger, type Budget, type LineEntryGroups, type LineEntryTotals, type LineEntryView, type MonthYear } from "@myos/shared";
 import { useMemo, useState } from "react";
 import { Entry, Section, SourceError } from "@/components/editorial";
 import { clock, money, transactionMeta } from "@/lib/format";
+import type { LineEntryEdit } from "@/lib/transactionsClient";
 import { LabelPicker } from "./LabelPicker";
 import { TagEditor } from "./TagEditor";
 import TransactionCard from "./TransactionCard";
@@ -43,22 +44,26 @@ function countBy(entries: LineEntryView[], keysOf: (entry: LineEntryView) => str
 export default function TransactionsPanel({
   groups,
   totals,
+  context,
   budget,
   labelEntry,
   tagEntry,
   bookEntry,
   markBusiness,
+  editEntry,
   loading,
   sync,
   errors,
 }: {
   groups: LineEntryGroups;
   totals: LineEntryTotals;
+  context: LineEntryView[];
   budget: Budget | null;
   labelEntry: (entry: LineEntryView, label: string) => void;
   tagEntry: (entry: LineEntryView, tags: string[]) => void;
   bookEntry: (entry: LineEntryView, bookedMonth: MonthYear | null) => void;
   markBusiness: (entry: LineEntryView, business: boolean) => void;
+  editEntry: (entry: LineEntryView, patch: LineEntryEdit) => void;
   loading: boolean;
   sync: { syncing: boolean; syncedAt: Date | null; autoLabelled: number };
   errors: { api: string | null; sync: string | null; save: string | null };
@@ -68,7 +73,8 @@ export default function TransactionsPanel({
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<Filter>(null);
   const vocabulary = useTags();
-  const opened = openId ? [...groups.all, ...groups.business].find((entry) => entry.id === openId) : undefined;
+  const settlement = useMemo(() => settleLedger(context), [context]);
+  const opened = openId ? [...groups.all, ...groups.business, ...context].find((entry) => entry.id === openId) : undefined;
   const tagCounts = useMemo(() => countBy(groups.all, (entry) => entry.tags ?? []), [groups.all]);
   const labelCounts = useMemo(() => countBy(groups.all, (entry) => (entry.label ? [entry.label] : [])), [groups.all]);
   const filtered = useMemo(
@@ -76,7 +82,7 @@ export default function TransactionsPanel({
     [groups, filter],
   );
   const entries = filtered[tab];
-  const filteredSpent = entries.reduce((sum, entry) => sum + Math.max(entry.amount, 0), 0);
+  const filteredSpent = entries.reduce((sum, entry) => sum + settlement.countedSpend(entry), 0);
 
   return (
     <Section label="Transactions" aside={groups.all.length > 0 ? `${money(totals.spent, { cents: true })} spent` : undefined}>
@@ -165,7 +171,7 @@ export default function TransactionsPanel({
               key={entry.id}
               className={expanded ? undefined : index >= MOBILE_PREVIEW ? "max-md:hidden" : index === MOBILE_PREVIEW - 1 ? "max-md:border-b-0" : undefined}
               title={entry.merchantName ?? entry.name}
-              meta={transactionMeta(entry)}
+              meta={transactionMeta(entry, ledgerMarks(entry, settlement))}
               onOpen={() => setOpenId(entry.id)}
               figure={
                 entry.amount < 0
@@ -205,6 +211,9 @@ export default function TransactionsPanel({
           onLabel={labelEntry}
           onTags={tagEntry}
           onBusiness={markBusiness}
+          onEdit={editEntry}
+          context={context}
+          settlement={settlement}
           onBook={(entry, bookedMonth) => {
             bookEntry(entry, bookedMonth);
             setOpenId(null);

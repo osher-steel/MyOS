@@ -23,7 +23,14 @@ export async function syncTransactions(): Promise<LedgerRefresh> {
   return unwrap<LedgerRefresh>(await fetch("/api/transactions/syncs", { method: "POST" }));
 }
 
-export type LineEntryEdit = Partial<Pick<LineEntry, "label" | "tags" | "business">> & { bookedMonth?: MonthYear | null };
+export type LineEntryEdit = Partial<
+  Pick<LineEntry, "label" | "tags" | "business" | "skipReimbursementMatch">
+> & {
+  bookedMonth?: MonthYear | null;
+  reimbursesId?: string | null;
+  ownTransfer?: boolean | null;
+  stripePayout?: boolean | null;
+};
 
 export async function fetchBusinessSummary(): Promise<BusinessSummary> {
   return unwrap<BusinessSummary>(await fetch("/api/business"));

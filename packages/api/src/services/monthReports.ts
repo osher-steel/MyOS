@@ -5,6 +5,7 @@ import {
   monthReport,
   monthReportId,
   previousMonthYear,
+  settlementContextMonths,
   toMonthYear,
   type LineEntryView,
   type MonthYear,
@@ -15,19 +16,34 @@ import type { MonthReportEntity } from "../domains/monthReports/monthReports.typ
 import { effectiveBudget } from "./budgets.js";
 
 const MAX_BACKFILL_MONTHS = 24;
+const GET_ALL_LIMIT = 100;
 
 const lineEntries = () => bookCollection(LINE_ENTRIES_COLLECTION);
 const reports = () => bookCollection(MONTH_REPORTS_COLLECTION);
 
+const toView = (doc: FirebaseFirestore.DocumentSnapshot): LineEntryView => ({ ...(doc.data() as LineEntryView), id: doc.id });
+
+/** This month, its neighbors, and any expense an explicit reimbursement points at outside that window. */
+async function loadReportContext(monthYear: MonthYear): Promise<{ rows: LineEntryView[]; context: LineEntryView[] }> {
+  const snaps = await Promise.all(settlementContextMonths(monthYear).map((month) => lineEntries().where("monthYear", "==", month).get()));
+  const context = snaps.flatMap((snap) => snap.docs.map(toView));
+  const known = new Set(context.map((entry) => entry.id));
+  const missing = [
+    ...new Set(context.flatMap((entry) => (entry.reimbursesId && !known.has(entry.reimbursesId) ? [entry.reimbursesId] : []))),
+  ];
+  for (let i = 0; i < missing.length; i += GET_ALL_LIMIT) {
+    const docs = await db.getAll(...missing.slice(i, i + GET_ALL_LIMIT).map((id) => lineEntries().doc(id)));
+    for (const doc of docs) if (doc.exists) context.push(toView(doc));
+  }
+  return { rows: context.filter((entry) => entry.monthYear === monthYear), context };
+}
+
 export async function generateMonthReport(monthYear: MonthYear): Promise<MonthReportEntity> {
   const ownerUid = currentBookId();
-  const [budget, snapshot] = await Promise.all([
-    effectiveBudget(ownerUid, monthYear),
-    lineEntries().where("monthYear", "==", monthYear).get(),
-  ]);
-  const rows = snapshot.docs.map((doc) => ({ ...(doc.data() as LineEntryView), id: doc.id }));
+  const [budget, loaded] = await Promise.all([effectiveBudget(ownerUid, monthYear), loadReportContext(monthYear)]);
+  const { rows, context } = loaded;
 
-  const record = { ...monthReport(monthYear, budget, rows), generatedAt: new Date() };
+  const record = { ...monthReport(monthYear, budget, rows, { context }), generatedAt: new Date() };
   const id = monthReportId(ownerUid, monthYear);
   await reports().doc(id).set(record);
   return { ...record, id };

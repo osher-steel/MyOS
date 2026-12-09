@@ -34,7 +34,19 @@ test("revenue offsets net burn only, and a refund reduces its own category", () 
 });
 
 test("a net-positive month has negative net burn", () => {
-  assert.equal(monthBurn([entry(100, "Rent"), entry(-500, "Stripe payouts")], "2026-10").netBurn, -400);
+  assert.equal(monthBurn([entry(100, "Rent"), entry(-500, "Lysted payouts")], "2026-10").netBurn, -400);
+});
+
+test("stripe payouts are internal movement unless you force them to count", () => {
+  const ignored = monthBurn([entry(100, "Rent"), entry(-500, "Stripe payouts")], "2026-10");
+  assert.equal(ignored.revenue, 0);
+  assert.equal(ignored.grossBurn, 100);
+  assert.equal(ignored.netBurn, 100);
+  assert.equal(ignored.internal, -500);
+
+  const counted = monthBurn([entry(100, "Rent"), entry(-500, "Stripe payouts", { id: "forced", stripePayout: false })], "2026-10");
+  assert.equal(counted.revenue, 500);
+  assert.equal(counted.netBurn, -400);
 });
 
 test("any label that isn't revenue, financing or internal is a burn line", () => {

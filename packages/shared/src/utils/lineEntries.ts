@@ -11,6 +11,7 @@ import {
   type SyncPlan,
 } from "../types/interfaces/finance.js";
 import { normalizeDescription } from "./descriptions.js";
+import type { LedgerSettlement } from "./settlement.js";
 
 export function plaidStatusOf(tx: Pick<PlaidTransaction, "pending">): PlaidTransactionStatus {
   return tx.pending ? PlaidTransactionStatus.PENDING : PlaidTransactionStatus.POSTED;
@@ -102,7 +103,20 @@ export function byDateDesc(a: LineEntryView, b: LineEntryView): number {
 
 type StoredLabel = Pick<
   LineEntryView,
-  "id" | "label" | "goalId" | "labelSource" | "ruleId" | "tags" | "tagSource" | "osStatus" | "bookedMonth" | "business"
+  | "id"
+  | "label"
+  | "goalId"
+  | "labelSource"
+  | "ruleId"
+  | "tags"
+  | "tagSource"
+  | "osStatus"
+  | "bookedMonth"
+  | "business"
+  | "reimbursesId"
+  | "skipReimbursementMatch"
+  | "ownTransfer"
+  | "stripePayout"
 >;
 
 /**
@@ -139,6 +153,10 @@ export function planSync(delta: PlaidSyncDelta, stored: ReadonlyMap<string, Stor
       ...(settled?.ruleId ? { ruleId: settled.ruleId } : {}),
       ...(settled?.tags?.length ? { tags: settled.tags } : {}),
       ...(settled?.tagSource ? { tagSource: settled.tagSource } : {}),
+      ...(settled?.reimbursesId ? { reimbursesId: settled.reimbursesId } : {}),
+      ...(settled?.skipReimbursementMatch ? { skipReimbursementMatch: true } : {}),
+      ...(settled?.ownTransfer !== undefined ? { ownTransfer: settled.ownTransfer } : {}),
+      ...(settled?.stripePayout !== undefined ? { stripePayout: settled.stripePayout } : {}),
       osStatus: settled ? settled.osStatus : LineEntryStatus.NOT_LABELLED,
     });
   }
@@ -174,31 +192,38 @@ export type LineEntryTotals = {
   usedByLabel: Record<string, number>;
 };
 
-const outflow = (rows: LineEntryView[]) => rows.reduce((sum, row) => sum + Math.max(row.amount, 0), 0);
+const outflow = (rows: LineEntryView[], settlement?: LedgerSettlement) =>
+  rows.reduce((sum, row) => sum + (settlement ? settlement.countedSpend(row) : Math.max(row.amount, 0)), 0);
 
-export function groupLineEntries(rows: LineEntryView[]): LineEntryGroups {
+export function groupLineEntries(rows: LineEntryView[], settlement?: LedgerSettlement): LineEntryGroups {
   const counted = rows.filter((row) => live(row) && row.osStatus !== LineEntryStatus.EXCLUDED).sort(byDateDesc);
   const all = counted.filter((row) => !row.business);
+  const needsLabel = (row: LineEntryView) => !settlement?.outsideReview(row);
   return {
     all,
     business: counted.filter((row) => row.business),
     labelled: all.filter((row) => row.label !== undefined),
-    unlabelled: all.filter((row) => row.label === undefined && row.goalId === undefined),
+    unlabelled: all.filter((row) => row.label === undefined && row.goalId === undefined && needsLabel(row)),
     fromGoals: all.filter((row) => row.goalId !== undefined),
   };
 }
 
-/** Per-label totals keep the sign so a refund reduces what a category used. */
-export function totalLineEntries(groups: LineEntryGroups): LineEntryTotals {
+/**
+ * Per-label totals keep the sign so a refund reduces what a category used.
+ * With a settlement, reimbursed spend nets toward zero and transfers and
+ * Stripe payouts add nothing. The stored amount on each row is untouched.
+ */
+export function totalLineEntries(groups: LineEntryGroups, settlement?: LedgerSettlement): LineEntryTotals {
+  const signed = (row: LineEntryView) => (settlement ? settlement.signedAmount(row) : row.amount);
   const usedByLabel: Record<string, number> = {};
   for (const row of groups.labelled) {
-    usedByLabel[row.label!] = (usedByLabel[row.label!] ?? 0) + row.amount;
+    usedByLabel[row.label!] = (usedByLabel[row.label!] ?? 0) + signed(row);
   }
   return {
-    spent: outflow(groups.all),
-    spentLabelled: outflow(groups.labelled),
-    spentUnlabelled: outflow(groups.unlabelled),
-    spentFromGoals: outflow(groups.fromGoals),
+    spent: outflow(groups.all, settlement),
+    spentLabelled: outflow(groups.labelled, settlement),
+    spentUnlabelled: outflow(groups.unlabelled, settlement),
+    spentFromGoals: outflow(groups.fromGoals, settlement),
     usedByLabel,
   };
 }
