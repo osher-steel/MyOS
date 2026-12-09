@@ -1,4 +1,5 @@
 import { LineEntryStatus, PlaidTransactionStatus, type LineEntryView } from "../types/interfaces/finance.js";
+import { isReimbursementInflow, settleLedger } from "./settlement.js";
 
 export enum BusinessFlow {
   EXPENSE = "expense", // counts toward burn
@@ -10,6 +11,7 @@ export enum BusinessFlow {
 // Every other label is a monthly burn line, named however the budget names it
 export const BUSINESS_CATEGORIES: ReadonlyArray<{ name: string; flow: BusinessFlow }> = [
   { name: "Lysted payouts", flow: BusinessFlow.REVENUE },
+  // Still a revenue label, but detected payouts are left out of revenue unless forced to count
   { name: "Stripe payouts", flow: BusinessFlow.REVENUE },
   { name: "Other revenue", flow: BusinessFlow.REVENUE },
   { name: "Investment", flow: BusinessFlow.FINANCING },
@@ -41,8 +43,13 @@ export type MonthBurn = {
   unclassified: LineEntryView[]; // no business category or pool yet, so in none of the figures above
 };
 
-/** Amounts use Plaid's sign, positive is money out. Only what has a business category is counted. */
+/**
+ * Amounts use Plaid's sign, positive is money out. Only what has a business
+ * category is counted. Own-account transfers and Stripe payouts are internal
+ * movement, and a reimbursement cancels the expense it pays back.
+ */
 export function monthBurn(entries: LineEntryView[], monthYear: string): MonthBurn {
+  const settlement = settleLedger(entries);
   const lines = new Map<string, BurnLine>();
   const unclassified: LineEntryView[] = [];
   const pools = new Map<string, PoolSpend>();
@@ -52,13 +59,19 @@ export function monthBurn(entries: LineEntryView[], monthYear: string): MonthBur
   for (const entry of entries) {
     if (entry.monthYear !== monthYear || entry.plaidStatus === PlaidTransactionStatus.REMOVED) continue;
     if (entry.osStatus === LineEntryStatus.EXCLUDED) continue;
+    if (settlement.transfers.has(entry.id) || settlement.stripePayouts.has(entry.id)) {
+      internal += entry.amount;
+      continue;
+    }
+    if (isReimbursementInflow(entry)) continue;
+    const amount = settlement.signedAmount(entry);
     if (entry.goalId) {
       const pool = pools.get(entry.goalId) ?? { goalId: entry.goalId, amount: 0, count: 0, lines: [] };
       const name = entry.label ?? "Uncategorized";
       const line = pool.lines.find((row) => row.name === name) ?? pool.lines[pool.lines.push({ name, amount: 0, count: 0 }) - 1]!;
-      line.amount += entry.amount;
+      line.amount += amount;
       line.count += 1;
-      pool.amount += entry.amount;
+      pool.amount += amount;
       pool.count += 1;
       pools.set(entry.goalId, pool);
       continue;
@@ -67,16 +80,16 @@ export function monthBurn(entries: LineEntryView[], monthYear: string): MonthBur
     if (!flow) {
       unclassified.push(entry);
     } else if (flow === BusinessFlow.FINANCING) {
-      financing -= entry.amount;
+      financing -= amount;
     } else if (flow === BusinessFlow.INTERNAL) {
-      internal += entry.amount;
+      internal += amount;
     } else {
       const line = lines.get(entry.label!) ?? {
         name: entry.label!,
         amount: 0,
         count: 0,
       };
-      line.amount += flow === BusinessFlow.REVENUE ? -entry.amount : entry.amount;
+      line.amount += flow === BusinessFlow.REVENUE ? -amount : amount;
       line.count += 1;
       lines.set(entry.label!, line);
     }

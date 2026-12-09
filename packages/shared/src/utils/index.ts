@@ -8,6 +8,7 @@ export * from "./descriptions.js";
 export * from "./goals.js";
 export * from "./labelRules.js";
 export * from "./lineEntries.js";
+export * from "./settlement.js";
 export * from "./money.js";
 export * from "./monthReport.js";
 export * from "./monthYear.js";

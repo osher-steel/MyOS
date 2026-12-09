@@ -16,6 +16,12 @@ export const DEFAULT_TAGS: readonly Tag[] = [
   "business",
   "travel",
   "gift",
+  // Ledger overrides. Apply on an entry, or let a rule apply them.
+  "reimbursement",
+  "transfer",
+  "not_transfer",
+  "stripe_payout",
+  "count_stripe",
 ];
 
 export const MAX_TAG_LENGTH = 32;

@@ -93,6 +93,20 @@ export interface LineEntry extends PlaidDetails {
   label?: string;
   goalId?: string; // paid from a goal instead of the month's budget; never set with label
   business?: boolean; // paid or reimbursed for DIBS: outside entry and spending, tallied as owed
+  /** Expense this inflow pays back. Wins over amount-and-date matching. */
+  reimbursesId?: string;
+  /** A reimbursement inflow that should not auto-match an expense. */
+  skipReimbursementMatch?: boolean;
+  /**
+   * Manual say on a transfer between your own accounts.
+   * `true` drops it from income and spending. `false` keeps it in, even when it looks like one.
+   */
+  ownTransfer?: boolean;
+  /**
+   * Manual say on a DIBS Stripe payout.
+   * `true` drops it from income and spending. `false` counts it, even when it looks like one.
+   */
+  stripePayout?: boolean;
   labelSource?: LabelSource; // absent on entries labelled before sources existed, which were manual
   ruleId?: string;
   tags?: Tag[];

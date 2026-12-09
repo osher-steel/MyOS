@@ -3,6 +3,7 @@ import {
   budgetId,
   monthReport,
   RequestBuilder,
+  settlementContextMonths,
   toMonthYear,
   toQueryString,
   type Budget,
@@ -27,9 +28,18 @@ function loadLedger(monthYear: MonthYear): Promise<LineEntry[]> {
   return apiFetch<LineEntry[]>(`/line-entries?${query}`);
 }
 
+async function loadLedgerContext(monthYear: MonthYear): Promise<LineEntry[]> {
+  const neighbors = settlementContextMonths(monthYear).filter((month) => month !== monthYear);
+  const [current, ...rest] = await Promise.all([
+    loadLedger(monthYear),
+    ...neighbors.map((month) => loadLedger(month).catch(() => [] as LineEntry[])),
+  ]);
+  return [current, ...rest].flat();
+}
+
 async function computeMonthReport(monthYear: MonthYear): Promise<MonthReport> {
-  const [budget, ledger] = await Promise.all([loadBudget(monthYear), loadLedger(monthYear)]);
-  return monthReport(monthYear, budget, ledger);
+  const [budget, context] = await Promise.all([loadBudget(monthYear), loadLedgerContext(monthYear)]);
+  return monthReport(monthYear, budget, context.filter((entry) => entry.monthYear === monthYear), { context });
 }
 
 async function loadStoredReports(monthYears: MonthYear[]): Promise<Map<MonthYear, MonthReport>> {

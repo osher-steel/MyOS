@@ -5,6 +5,8 @@ import {
   groupLineEntries,
   monthReport,
   osStatusOf,
+  settlementContextMonths,
+  settleLedger,
   toMonthYear,
   totalLineEntries,
   LabelSource,
@@ -57,6 +59,7 @@ export default function useFinance({ historyMonths = 6, initialMonth }: { histor
   });
   const budget = useMonthlySource(monthYear, fetchBudget);
   const stored = useMonthlySource(monthYear, fetchLineEntries, sync.version);
+  const [neighborLoad, setNeighborLoad] = useState<{ monthYear: MonthYear; rows: LineEntryView[] } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [past, setPast] = useState<{ reports: MonthReport[]; error: string | null } | null>(null);
   const [savings, setSavings] = useState<SavingsSummary | null>(null);
@@ -142,11 +145,33 @@ export default function useFinance({ historyMonths = 6, initialMonth }: { histor
     }
   }, [monthYear]);
 
-  const groups = useMemo(() => groupLineEntries(stored.data ?? []), [stored.data]);
-  const totals = useMemo(() => totalLineEntries(groups), [groups]);
+  useEffect(() => {
+    const months = settlementContextMonths(monthYear).filter((month) => month !== monthYear);
+    let ignore = false;
+    Promise.all(months.map((month) => fetchLineEntries(month).catch(() => [] as LineEntry[])))
+      .then((lists) => {
+        if (!ignore) setNeighborLoad({ monthYear, rows: lists.flat() });
+      })
+      .catch(() => {
+        if (!ignore) setNeighborLoad({ monthYear, rows: [] });
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [monthYear, sync.version]);
+
+  const monthRows = useMemo(() => stored.data ?? [], [stored.data]);
+  const neighbors = useMemo(
+    () => (neighborLoad?.monthYear === monthYear ? neighborLoad.rows : []),
+    [neighborLoad, monthYear],
+  );
+  const context = useMemo(() => [...monthRows, ...neighbors], [monthRows, neighbors]);
+  const settlement = useMemo(() => settleLedger(context), [context]);
+  const groups = useMemo(() => groupLineEntries(monthRows, settlement), [monthRows, settlement]);
+  const totals = useMemo(() => totalLineEntries(groups, settlement), [groups, settlement]);
   const report = useMemo(
-    () => monthReport(monthYear, budget.data, stored.data ?? [], { projected: isCurrent }),
-    [monthYear, budget.data, stored.data, isCurrent],
+    () => monthReport(monthYear, budget.data, monthRows, { projected: isCurrent, context }),
+    [monthYear, budget.data, monthRows, isCurrent, context],
   );
   const usage = useMemo(() => {
     if (!budget.data) return null;
@@ -172,6 +197,10 @@ export default function useFinance({ historyMonths = 6, initialMonth }: { histor
             if (row.id !== entry.id) return row;
             before = row;
             const next: LineEntry = { ...row, ...patch } as LineEntry;
+            if (patch.reimbursesId === null) delete next.reimbursesId;
+            if (patch.ownTransfer === null) delete next.ownTransfer;
+            if (patch.stripePayout === null) delete next.stripePayout;
+            if (patch.skipReimbursementMatch === false) delete next.skipReimbursementMatch;
             return patch.label !== undefined ? { ...next, osStatus: osStatusOf(patch.label), labelSource: LabelSource.MANUAL, ruleId: undefined } : next;
           }),
         );
@@ -221,11 +250,13 @@ export default function useFinance({ historyMonths = 6, initialMonth }: { histor
     transactions: {
       groups,
       totals,
+      context,
       budget: budget.data,
       labelEntry,
       tagEntry,
       bookEntry,
       markBusiness,
+      editEntry: saveEntry,
       loading: stored.loading,
       sync,
       errors: { api: stored.error, sync: sync.error, save: saveError },

@@ -247,3 +247,32 @@ test("a business transaction keeps its label and its allocation side by side", (
   assert.ok("goalId" in offPool && offPool.goalId !== "g_venue");
   assert.equal(offPool.osStatus, LineEntryStatus.LABELLED);
 });
+
+test("a reimbursement link, transfer override, and stripe override can be set or cleared", () => {
+  const linked = buildLineEntryPatchRecord(lineEntryPatchSchema.parse({ reimbursesId: "exp_1", skipReimbursementMatch: false }));
+  assert.equal(linked.reimbursesId, "exp_1");
+  assert.ok("skipReimbursementMatch" in linked);
+
+  const cleared = buildLineEntryPatchRecord(lineEntryPatchSchema.parse({ reimbursesId: null, ownTransfer: null, stripePayout: null }));
+  assert.ok("reimbursesId" in cleared && "ownTransfer" in cleared && "stripePayout" in cleared);
+  assert.equal(buildLineEntryPatchRecord({ ownTransfer: false }).ownTransfer, false);
+  assert.equal(buildLineEntryPatchRecord({ stripePayout: true }).stripePayout, true);
+  assert.equal(lineEntryPatchSchema.safeParse({ reimbursesId: "" }).success, false);
+});
+
+test("settling a pending row keeps its reimbursement link and transfer overrides", () => {
+  const pending = stored({
+    id: "pend_1",
+    reimbursesId: "exp_1",
+    skipReimbursementMatch: true,
+    ownTransfer: false,
+    stripePayout: true,
+    plaidStatus: PlaidTransactionStatus.PENDING,
+  });
+  const plan = planSync(delta({ added: [live({ id: "post_1", pendingTransactionId: "pend_1" })], removed: ["pend_1"] }), storedMap(pending));
+  const created = plan.creates[0]!;
+  assert.equal(created.reimbursesId, "exp_1");
+  assert.equal(created.skipReimbursementMatch, true);
+  assert.equal(created.ownTransfer, false);
+  assert.equal(created.stripePayout, true);
+});

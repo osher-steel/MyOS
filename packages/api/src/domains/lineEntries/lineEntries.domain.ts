@@ -1,7 +1,7 @@
 import { isBusinessBook, LabelSource, LINE_ENTRIES_COLLECTION, LineEntryStatus, osStatusOf, type MonthYear } from "@myos/shared";
+import { FieldValue } from "../../config/firebase.js";
 import { currentBookId } from "../../core/books/bookContext.js";
 import { ServiceValidationError } from "../../core/errors/errors.js";
-import { FieldValue } from "../../config/firebase.js";
 import { FirestoreRepo, type FirestoreRepoTypeSet } from "../../core/firestore/firestoreRepo.js";
 import type { DomainInner, WriteChange } from "../../core/resourceBuilder/resourceBuilder.types.js";
 import { learnFromManualEdit } from "../../services/autoLabel.js";
@@ -47,7 +47,7 @@ export function buildLineEntryPatchRecord(
   existing?: Pick<LineEntryEntity, "date" | "label" | "goalId">,
   { combined = false }: { combined?: boolean } = {},
 ): Record<string, unknown> {
-  const { bookedMonth, business, goalId, ...rest } = patch;
+  const { bookedMonth, business, goalId, reimbursesId, skipReimbursementMatch, ownTransfer, stripePayout, ...rest } = patch;
   const excluding = patch.osStatus === LineEntryStatus.EXCLUDED;
   const labelling = patch.label !== undefined;
   const filing = labelling || goalId !== undefined || excluding;
@@ -61,6 +61,10 @@ export function buildLineEntryPatchRecord(
     ...(goalId ? { goalId } : {}),
     ...bookingFields(bookedMonth, existing),
     ...(business === undefined ? {} : business ? { business: true, goalId: FieldValue.delete() } : { business: FieldValue.delete() }),
+    ...(reimbursesId === undefined ? {} : { reimbursesId: reimbursesId ?? FieldValue.delete() }),
+    ...(skipReimbursementMatch === undefined ? {} : { skipReimbursementMatch: skipReimbursementMatch ? true : FieldValue.delete() }),
+    ...(ownTransfer === undefined ? {} : { ownTransfer: ownTransfer ?? FieldValue.delete() }),
+    ...(stripePayout === undefined ? {} : { stripePayout: stripePayout ?? FieldValue.delete() }),
     ...(clearsLabel ? { label: FieldValue.delete() } : {}),
     ...(clearsGoal ? { goalId: FieldValue.delete() } : {}),
     // Moving a business transaction between allocations doesn't make its label a hand label
